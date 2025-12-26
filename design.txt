@@ -1,0 +1,169 @@
+
+module request_register #(parameter N = 8)(
+    input clk,
+    input reset,
+    input [$clog2(N)-1:0] index,
+    input [3:0] req_id,
+    input [1:0] req_priority,
+    input valid,
+
+    input clear_valid,
+    input [$clog2(N)-1:0] clear_index,
+
+    output reg [4*N-1:0] stored_ids_flat,
+    output reg [2*N-1:0] stored_priorities_flat,
+    output reg [N-1:0] stored_valids
+);
+
+    integer i;
+    reg [3:0] stored_ids [0:N-1];
+    reg [1:0] stored_priorities [0:N-1];
+
+    // Pack stored arrays into flat outputs
+    always @(*) begin
+        for (i = 0; i < N; i = i + 1) begin
+            stored_ids_flat[(i*4)+3 -: 4] = stored_ids[i];
+            stored_priorities_flat[(i*2)+1 -: 2] = stored_priorities[i];
+        end
+    end
+
+    always @(posedge clk or posedge reset) begin
+        if (reset) begin
+            for (i = 0; i < N; i = i + 1) begin
+                stored_ids[i] <= 4'b0;
+                stored_priorities[i] <= 2'b0;
+            end
+            stored_valids <= 0;
+        end else begin
+            if (valid) begin
+                stored_ids[index] <= req_id;
+                stored_priorities[index] <= req_priority;
+                stored_valids[index] <= 1'b1;
+            end
+            if (clear_valid) begin
+                stored_valids[clear_index] <= 1'b0;
+                stored_ids[clear_index] <= 4'b0;
+                stored_priorities[clear_index] <= 2'b0;
+            end
+        end
+    end
+
+endmodule
+
+
+module priority_selector #(parameter N = 8)(
+    input [2*N-1:0] priorities_flat,
+    input [N-1:0] valids,
+    output reg [1:0] highest_priority,
+    output reg [$clog2(N)-1:0] selected_index
+);
+
+    integer i;
+    reg [1:0] priorities [0:N-1];
+    reg [1:0] current_priority;
+
+    always @(*) begin
+        for (i = 0; i < N; i = i + 1) begin
+            priorities[i] = priorities_flat[(i*2)+1 -: 2];
+        end
+
+        highest_priority = 2'b0;
+        selected_index = 0;
+
+        for (i = 0; i < N; i = i + 1) begin
+            current_priority = priorities[i];
+            if (valids[i]) begin
+                if ((current_priority > highest_priority) || 
+                    (current_priority == highest_priority && i < selected_index)) begin
+                    highest_priority = current_priority;
+                    selected_index = i[$clog2(N)-1:0];
+                end
+            end
+        end
+    end
+
+endmodule
+
+
+module donation_request_controller #(parameter N = 8)(
+    input clk,
+    input reset,
+    input [4*N-1:0] req_ids_flat,
+    input [2*N-1:0] priorities_flat,
+    input [N-1:0] valids,
+
+    output reg [3:0] selected_request_id,
+    output reg grant,
+    output reg [1:0] status,
+
+    output reg clear_valid,
+    output reg [$clog2(N)-1:0] clear_index
+);
+
+    wire [1:0] highest_priority;
+    wire [$clog2(N)-1:0] selected_index;
+
+    priority_selector #(N) ps (
+        .priorities_flat(priorities_flat),
+        .valids(valids),
+        .highest_priority(highest_priority),
+        .selected_index(selected_index)
+    );
+
+    integer i;
+    reg [3:0] req_ids [0:N-1];
+
+    // Unpack IDs from flat vector
+    always @(*) begin
+        for (i = 0; i < N; i = i + 1) begin
+            req_ids[i] = req_ids_flat[(i*4)+3 -: 4];
+        end
+    end
+
+    // Handshaking states: wait for clear_valid to be acknowledged before granting next
+    reg waiting_for_clear;
+
+    always @(posedge clk or posedge reset) begin
+        if (reset) begin
+            selected_request_id <= 4'b0;
+            grant <= 0;
+            status <= 2'b0;
+            clear_valid <= 0;
+            clear_index <= 0;
+            waiting_for_clear <= 0;
+        end else begin
+            if (waiting_for_clear) begin
+                // Wait for stored_valids to clear the previously granted request
+                if (!valids[clear_index]) begin
+                    // Cleared, now can grant next request
+                    waiting_for_clear <= 0;
+                    clear_valid <= 0;
+                    clear_index <= 0;
+                end else begin
+                    // Keep waiting and keep clear_valid asserted
+                    clear_valid <= 1;
+                    clear_index <= clear_index; // hold same index
+                    grant <= 0;
+                    selected_request_id <= 4'b0;
+                    status <= 2'b0;
+                end
+            end else begin
+                if (valids != 0) begin
+                    selected_request_id <= req_ids[selected_index];
+                    grant <= 1;
+                    status <= highest_priority;
+                    clear_valid <= 1;
+                    clear_index <= selected_index;
+                    waiting_for_clear <= 1; // Now wait for clear handshake
+                end else begin
+                    selected_request_id <= 4'b0;
+                    grant <= 0;
+                    status <= 2'b0;
+                    clear_valid <= 0;
+                    clear_index <= 0;
+                end
+            end
+        end
+    end
+
+endmodule

@@ -1,0 +1,139 @@
+
+module tb_social_priority;
+    parameter N = 8;
+
+    reg clk, reset;
+    reg [3:0] input_id;
+    reg [1:0] input_priority;
+    reg input_valid;
+    reg [$clog2(N)-1:0] input_index;
+
+    wire [4*N-1:0] stored_ids_flat;
+    wire [2*N-1:0] stored_priorities_flat;
+    wire [N-1:0] stored_valids;
+
+    wire [3:0] selected_request_id;
+    wire grant;
+    wire [1:0] status;
+
+    wire clear_valid;
+    wire [$clog2(N)-1:0] clear_index;
+
+    // Priority mapping for clarity
+    localparam PRIORITY_LOW      = 2'd0; // Educational NGOs
+    localparam PRIORITY_MEDIUM   = 2'd1; // Clothes, Hygiene
+    localparam PRIORITY_HIGH     = 2'd2; // Food, Water
+    localparam PRIORITY_CRITICAL = 2'd3; // Blood, Organ, Medical Supplies
+
+    // Module instantiations
+    request_register #(N) reg_block (
+        .clk(clk),
+        .reset(reset),
+        .index(input_index),
+        .req_id(input_id),
+        .req_priority(input_priority),
+        .valid(input_valid),
+        .clear_valid(clear_valid),
+        .clear_index(clear_index),
+        .stored_ids_flat(stored_ids_flat),
+        .stored_priorities_flat(stored_priorities_flat),
+        .stored_valids(stored_valids)
+    );
+
+    donation_request_controller #(N) controller (
+        .clk(clk),
+        .reset(reset),
+        .req_ids_flat(stored_ids_flat),
+        .priorities_flat(stored_priorities_flat),
+        .valids(stored_valids),
+        .selected_request_id(selected_request_id),
+        .grant(grant),
+        .status(status),
+        .clear_valid(clear_valid),
+        .clear_index(clear_index)
+    );
+
+    // Clock generation
+    initial begin
+        clk = 0;
+        forever #5 clk = ~clk;
+    end
+
+    // VCD waveform dump for EDA Playground
+    initial begin
+        $dumpfile("social_priority.vcd");
+        $dumpvars(0, tb_social_priority);
+    end
+
+    // Test sequence
+    initial begin
+        $display("Time\tGrant\tSelectedID\tStatus(Priority)");
+
+        reset = 1; input_valid = 0; #10;
+        reset = 0;
+
+        input_valid = 1;
+
+        input_index = 0; input_id = 4'd1; input_priority = PRIORITY_MEDIUM;   #10;
+        input_index = 1; input_id = 4'd2; input_priority = PRIORITY_HIGH;     #10;
+        input_index = 2; input_id = 4'd3; input_priority = PRIORITY_CRITICAL; #10;
+        input_index = 3; input_id = 4'd4; input_priority = PRIORITY_CRITICAL; #10;
+        input_index = 4; input_id = 4'd5; input_priority = PRIORITY_LOW;      #10;
+        input_index = 5; input_id = 4'd6; input_priority = PRIORITY_HIGH;     #10;
+        input_index = 6; input_id = 4'd7; input_priority = PRIORITY_MEDIUM;   #10;
+        input_index = 7; input_id = 4'd8; input_priority = PRIORITY_CRITICAL; #10;
+
+        input_valid = 0;
+        #400;
+
+        $finish;
+    end
+
+    // Display selected requests with readable priority
+    always @(posedge clk) begin
+        if (grant) begin
+            case (status)
+                PRIORITY_LOW:      $display(">> %0dns: ID=%0d | Priority: Educational NGO", $time, selected_request_id);
+                PRIORITY_MEDIUM:   $display(">> %0dns: ID=%0d | Priority: Clothes / Hygiene", $time, selected_request_id);
+                PRIORITY_HIGH:     $display(">> %0dns: ID=%0d | Priority: Food / Water", $time, selected_request_id);
+                PRIORITY_CRITICAL: $display(">> %0dns: ID=%0d | Priority: Blood / Organ / Medical Supplies", $time, selected_request_id);
+                default:           $display(">> %0dns: ID=%0d | Priority: Unknown", $time, selected_request_id);
+            endcase
+        end
+    end
+
+    // Assertion and handshake monitoring
+    reg waiting_for_clear;
+
+    initial waiting_for_clear = 0;
+
+    always @(posedge clk) begin
+        if (reset) begin
+            waiting_for_clear <= 0;
+        end else begin
+            if (grant && !waiting_for_clear) begin
+                // When grant goes high, wait for clear to happen next cycle
+                waiting_for_clear <= 1;
+            end else if (waiting_for_clear) begin
+                // Expect clear_valid to be asserted after grant
+                if (!clear_valid) begin
+                    $display("** ERROR: Expected clear_valid to be asserted after grant at time %0t", $time);
+                    $fatal;
+                end else begin
+                    waiting_for_clear <= 0;
+                end
+            end
+        end
+    end
+
+    // Basic assertion: stored_valids should not have invalid indices set
+    always @(posedge clk) begin
+        if (!reset) begin
+            if (|stored_valids & (stored_valids >> N) != 0) begin
+                $display("** ERROR: Invalid stored_valids bits set at time %0t", $time);
+                $fatal;
+            end
+        end
+    end
+
+endmodule
